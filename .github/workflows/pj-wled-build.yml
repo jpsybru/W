@@ -1,0 +1,45 @@
+name: PJ WLED Waveshare ESP32-S3-ETH R1
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'build.py'
+      - 'platformio_override.ini'
+      - '.github/workflows/pj-wled-build.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    name: Build and verify firmware
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout the standalone PJ build package
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate build wrapper
+        run: python build.py --self-test
+      - name: Compile pinned WLED fork
+        run: python build.py
+      - name: Collect verified BIN files
+        uses: actions/upload-artifact@v4
+        with:
+          name: PJ-WLED-Waveshare-S3-ETH-R1-BINs
+          path: dist/
+          if-no-files-found: error
+      - name: Collect build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: PJ-WLED-Waveshare-S3-ETH-R1-build-log
+          path: logs/
+          if-no-files-found: warn
