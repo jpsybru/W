@@ -15,16 +15,17 @@ import sys
 import venv
 
 ROOT = Path(__file__).resolve().parent
-WORK = ROOT / ".build"
+WORK = ROOT / ".build-r2"
 SOURCE = WORK / "wled-source"
 CORE = WORK / "platformio-core"
 VENV = WORK / "venv"
 LOGS = ROOT / "logs"
 OVERLAY = ROOT / "platformio_override.ini"
+PATCH = ROOT / "pj-network-persistence.patch"
 URL = "https://github.com/coliniuliano/WLED.git"
 COMMIT = "8afcb4a099356df251f650e0b9dc170b30e101ff"
 TARGET = "pj_waveshare_s3_eth"
-BASE = "PJ-WLED-Waveshare-S3-ETH-R1"
+BASE = "PJ-WLED-Waveshare-S3-ETH-R2"
 PIO_VERSION = "6.1.19"
 ESPTOOL_VERSION = "4.8.1"
 FLASH_BYTES = 16 * 1024 * 1024
@@ -181,6 +182,7 @@ def verify_merged(full: bytes, bootloader: bytes, table: bytes,
 
 def self_test() -> None:
     validate_overlay()
+    assert PATCH.is_file() and "pjNetworkRebootAfterSave" in PATCH.read_text(encoding="utf-8")
     # Synthetic data stays in memory; no fake downloadable firmware is created.
     def fake_image() -> bytes:
         b = bytearray(128)
@@ -244,7 +246,15 @@ def checkout(git: str) -> None:
     if capture([git, "rev-parse", "HEAD"], cwd=SOURCE) != COMMIT:
         fail("Source identity mismatch.")
     if capture([git, "status", "--porcelain", "--untracked-files=no"], cwd=SOURCE):
-        fail("Tracked source has been modified; refusing to build unpinned changes.")
+        # Permit a repeat build only if reversing the exact patch leaves a clean tree.
+        run([git, "apply", "--reverse", "--check", PATCH], cwd=SOURCE)
+        run([git, "apply", "--reverse", PATCH], cwd=SOURCE)
+        if capture([git, "status", "--porcelain", "--untracked-files=no"], cwd=SOURCE):
+            fail("Tracked source has unexpected edits; refusing to build.")
+
+    # Apply only the reviewed R2 patch to the pinned checkout.
+    run([git, "apply", "--check", PATCH], cwd=SOURCE)
+    run([git, "apply", PATCH], cwd=SOURCE)
 
     source_override = SOURCE / "platformio_override.ini"
     if source_override.exists() and source_override.read_bytes() != OVERLAY.read_bytes():
@@ -342,7 +352,7 @@ def build() -> None:
         "base_wled": json.loads((SOURCE / "package.json").read_text())["version"],
         "platformio": PIO_VERSION, "esptool": ESPTOOL_VERSION,
         "node": node_version, "built_at_utc": dt.datetime.now(dt.timezone.utc).isoformat(),
-        "target": TARGET, "overlay_sha256": sha256(OVERLAY),
+        "target": TARGET, "overlay_sha256": sha256(OVERLAY), "patch_sha256": sha256(PATCH),
         "flash_size": FLASH_BYTES, "psram_size": 8 * 1024 * 1024,
         "ethernet_type": 16, "ethernet_driver": "native Arduino/ESP-IDF W5500",
         "ethernet_pins": {"miso": 12, "mosi": 11, "sclk": 13, "cs": 14, "irq": 10, "reset": 9},

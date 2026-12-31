@@ -1,6 +1,6 @@
-# PJ WLED — Waveshare ESP32-S3-ETH R1
+# PJ WLED — Waveshare ESP32-S3-ETH R2
 
-**Status: Build-Profil vorbereitet. Kein kompilierter oder hardwaregetesteter Release in diesem ZIP.**
+**R2 — Kandidat für die Reparatur der Netzwerk-Konfigurationspersistenz. Hardwaretest ausstehend.**
 
 Eigenständige, reproduzierbar auf eine Sourcerevision festgelegte WLED-Konfiguration. Anders als die bisher getesteten 0.15.x-Dual-Interface-Builds wird nicht der separate W5500-Hardware-Socket-Stack verwendet, sondern der native SPI-Ethernet-Treiber von Arduino-ESP32 3.x / ESP-IDF 5 (lwIP). Das Ethernet-Webinterface ist daher grundsätzlich vorgesehen.
 
@@ -24,7 +24,7 @@ Eigenständige, reproduzierbar auf eine Sourcerevision festgelegte WLED-Konfigur
 | OTA | 2 App-Slots à 3 MB |
 | Physischer DMX-Eingang | nicht eingebaut; Art-Net/sACN über Netzwerk vorgesehen |
 
-Kein Core-Patch, keine Änderung an WLED-C++ oder Web-UI. Die Profil-Datei wird als lokaler PlatformIO-Override in den fest gepinnten Checkout kopiert. In diesem unabhängigen Buildpaket bleibt der WLED-Quellcode unverändert. Kein ArduinoOTA-Zwang, kein UDP-Debug-Broadcast. Die manuelle OTA-Funktion des WLED-Webinterfaces bleibt vorgesehen. Das normale WLED-16-MB-Profil einschließlich seiner Usermods bleibt bis auf den nicht benötigten physischen DMX-Eingang erhalten.
+Gezielter Core-Patch (pj-network-persistence.patch) auf exakt derselben gepinnten R1-Revision: Netzwerkänderungen an Ethernet-Typ/IP und mDNS lösen den Neustart erst nach erfolgreichem Schreiben der beiden JSON-Einstellungsdateien aus. Fehler beim Schreiben verhindern den Neustart und werden im Sekundentakt erneut versucht. WiFi-POST bestätigt nur die Annahme der Änderungen. Ethernet wird beim neuen Boot mit den gespeicherten Werten initialisiert. Ein benutzerdefinierter mDNS-Name wird nicht überschrieben; kein Factory Reset, keine erzwungene Formatierung oder Partitionsmigration in der R2-Änderung. Kein ArduinoOTA-Zwang, kein UDP-Debug-Broadcast. Die manuelle OTA-Funktion des WLED-Webinterfaces bleibt vorgesehen. Das normale WLED-16-MB-Profil einschließlich seiner Usermods bleibt bis auf den nicht benötigten physischen DMX-Eingang erhalten.
 
 **Wichtig:** Der aktuelle Fork unterstützt im Standard-Framework **kein automatisches 169.254.x.x-Link-Local-Fallback**. Für ein Lichtnetz ohne DHCP muss im Webinterface eine freie statische Ethernet-IP plus passende Subnetzmaske gesetzt werden. Keine automatische IP-Adresse eines fremden Netzes erraten.
 
@@ -49,7 +49,7 @@ Git, Python 3.12 und Node.js >=20 müssen vorhanden sein.
 
 ## GitHub Actions (Alternative ohne lokalen Compiler)
 
-Bei einem eigenen, leeren Repository diese Paketdateien einschließlich des versteckten Ordners .github hochladen bzw. committen. Der mitgelieferte Workflow baut unter Ubuntu 24.04 bei einem Push der Build-Dateien oder manuell über Actions → PJ WLED Waveshare ESP32-S3-ETH R1 → Run workflow.
+Bei einem eigenen, leeren Repository diese Paketdateien einschließlich des versteckten Ordners .github hochladen bzw. committen. Der mitgelieferte Workflow baut unter Ubuntu 24.04 bei einem Push der Build-Dateien oder manuell über Actions → PJ WLED Waveshare ESP32-S3-ETH R2 → Run workflow.
 
 Der Workflow benötigt keine zusätzlichen Secrets und hat nur lesenden Repository-Zugriff. Nach Erfolg unter dem Workflow-Lauf die BIN-Artefakte herunterladen. GitHub Actions muss für dieses Repository aktiviert sein; die üblichen GitHub Actions Minutenlimits gelten.
 
@@ -57,8 +57,8 @@ Der Workflow benötigt keine zusätzlichen Secrets und hat nur lesenden Reposito
 
 Im Ordner dist bzw. im GitHub-Actions-Artefakt liegen:
 
-- PJ-WLED-Waveshare-S3-ETH-R1_FULL.bin — zusammengeführtes USB-Flashabbild, Adresse 0x0.
-- PJ-WLED-Waveshare-S3-ETH-R1_OTA.bin — Anwendungsimage für das manuelle WLED-OTA-Update.
+- PJ-WLED-Waveshare-S3-ETH-R2_FULL.bin — zusammengeführtes USB-Flashabbild, Adresse 0x0.
+- PJ-WLED-Waveshare-S3-ETH-R2_OTA.bin — Anwendungsimage für das manuelle WLED-OTA-Update.
 - SHA256SUMS.txt — Prüfsummen.
 - BUILD-METADATA.json — Source-ID, GPIO-Profil, Partitionslayout, Größen und Hashes.
 
@@ -88,4 +88,13 @@ Das Profil setzt GPIO2 als anfänglichen LED-Datenausgang. Den tatsächlichen, v
 
 Offline-Prüfung des Wrappers: python build.py --self-test.
 
-In der vorbereitenden Umgebung war weder PlatformIO noch ein Xtensa-Compiler vorhanden; externe Downloadserver waren nicht erreichbar. Eine tatsächliche Kompilierung konnte deshalb hier noch nicht erfolgen. Die Offline-Selbsttests verwenden nur temporäre Testdaten im Speicher und liefern keine Firmware.
+Die Offline-Selbsttests erzeugen keine Firmware. Ein erfolgreicher CI-Build bestätigt Kompilierbarkeit, nicht den physischen Netzwerk- oder Persistenztest.
+
+## R2 - Hardware-Abnahme
+
+1. Sicherung von Konfiguration und Presets anlegen. OTA nur bei kompatibler bestehender Partitionstabelle und USB-Recoveryweg.
+2. Nach R2-OTA mit der aktuellen IP öffnen. Den bestehenden mDNS-Wert notieren.
+3. Ethernet Type 16 auswählen, statische IP/Gateway/Subnetz nur falls benötigt ändern; Save & Connect.
+4. Warten, erneut per IP öffnen und prüfen, ob alle Werte einschließlich mDNS erhalten sind.
+5. Strom kurz trennen, wieder starten; erneut kontrollieren. Danach LAN und WLAN separat testen.
+6. Bei Fehlern /json/info (fs, err) prüfen und den vorhandenen Flash-Aufbau per USB lesend verifizieren. Kein ungeprüftes Löschen.

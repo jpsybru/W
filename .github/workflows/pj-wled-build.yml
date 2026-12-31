@@ -1,9 +1,10 @@
-name: PJ WLED Waveshare ESP32-S3-ETH R1
+name: PJ WLED Waveshare ESP32-S3-ETH R2
 on:
   workflow_dispatch:
   push:
     paths:
       - 'build.py'
+      - 'pj-network-persistence.patch'
       - 'platformio_override.ini'
       - '.github/workflows/pj-wled-build.yml'
 permissions:
@@ -33,13 +34,13 @@ jobs:
       - name: Collect verified BIN files
         uses: actions/upload-artifact@v4
         with:
-          name: PJ-WLED-Waveshare-S3-ETH-R1-BINs
+          name: PJ-WLED-Waveshare-S3-ETH-R2-BINs
           path: dist/
           if-no-files-found: error
       - name: Collect build log
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: PJ-WLED-Waveshare-S3-ETH-R1-build-log
+          name: PJ-WLED-Waveshare-S3-ETH-R2-build-log
           path: logs/
           if-no-files-found: warn

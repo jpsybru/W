@@ -1,0 +1,156 @@
+--- a/wled00/cfg.cpp
++++ b/wled00/cfg.cpp
+@@ -866,8 +866,16 @@
+   return needsSave;
+ }
+ 
++// PJ R2: report whether the password/settings file really reached flash.
++static bool pjSecurityConfigSaved = false;
++
+ void serializeConfigToFS() {
+   serializeConfigSec();
++  if (!pjSecurityConfigSaved) {
++    configNeedsWrite = true;
++    errorFlag = ERR_FS_GENERAL;
++    return;
++  }
+   backupConfig(); // backup before writing new config
+ 
+   DEBUG_PRINTLN(F("Writing settings to /cfg.json..."));
+@@ -878,12 +886,15 @@
+ 
+   serializeConfig(root);
+ 
++  const size_t expected = measureJson(root);
+   File f = WLED_FS.open(FPSTR(s_cfg_json), "w");
+-  if (f) serializeJson(root, f);
+-  f.close();
++  const size_t written = f ? serializeJson(root, f) : 0;
++  if (f) f.close();
++  const bool saved = expected > 0 && written == expected && validateJsonFile(s_cfg_json);
+   releaseJSONBufferLock();
+ 
+-  configNeedsWrite = false;
++  configNeedsWrite = !saved;
++  if (!saved) errorFlag = ERR_FS_GENERAL;
+ }
+ 
+ void serializeConfig(JsonObject root) {
+@@ -1398,6 +1409,7 @@
+ }
+ 
+ void serializeConfigSec() {
++  pjSecurityConfigSaved = false;
+   DEBUG_PRINTLN(F("Writing settings to /wsec.json..."));
+ 
+   if (!requestJSONBufferLock(JSON_LOCK_CFG_SEC_SER)) return;
+@@ -1435,8 +1447,10 @@
+   ota[F("aota")] = aOtaEnabled;
+   #endif
+ 
++  const size_t expected = measureJson(root);
+   File f = WLED_FS.open(FPSTR(s_wsec_json), "w");
+-  if (f) serializeJson(root, f);
+-  f.close();
++  const size_t written = f ? serializeJson(root, f) : 0;
++  if (f) f.close();
++  pjSecurityConfigSaved = expected > 0 && written == expected && validateJsonFile(s_wsec_json);
+   releaseJSONBufferLock();
+ }
+--- a/wled00/set.cpp
++++ b/wled00/set.cpp
+@@ -20,6 +20,8 @@
+ 
+   //0: menu 1: wifi 2: leds 3: ui 4: sync 5: time 6: sec 7: DMX 8: usermods 9: N/A 10: 2D
+   if (subPage < 1 || subPage > 10 || !correctPIN) return;
++
++  bool pjNetworkRebootAfterSave = false;
+ 
+   //WIFI SETTINGS
+   if (subPage == SUBPAGE_WIFI)
+@@ -105,7 +107,11 @@
+       dnsAddress = IPAddress(request->arg(F("D0")).toInt(),request->arg(F("D1")).toInt(),request->arg(F("D2")).toInt(),request->arg(F("D3")).toInt());
+     }
+ 
+-    strlcpy(cmDNS, request->arg(F("CM")).c_str(), 33);
++    if (request->hasArg(F("CM"))) {
++      if (strcmp(cmDNS, request->arg(F("CM")).c_str()) != 0)
++        pjNetworkRebootAfterSave = true;
++      strlcpy(cmDNS, request->arg(F("CM")).c_str(), 33);
++    }
+ 
+     apBehavior = request->arg(F("AB")).toInt();
+     char oldSSID[33]; strcpy(oldSSID, apSSID);
+@@ -183,18 +189,13 @@
+       ethernetStaticSN[i] = request->arg(es).toInt();
+     }
+ 
+-    if (oldEthernetType != ethernetType) {
+-      // The PHY is only brought up once, so changing its type needs a restart
+-      DEBUG_PRINTLN(F("ETH: type changed, reboot required"));
+-      doReboot = true;
+-    } else if (WLEDNetwork.isEthernet() &&
+-               (oldEthIP != ethernetStaticIP || oldEthGW != ethernetStaticGW || oldEthSN != ethernetStaticSN)) {
+-      // Only the addressing changed, so re-apply it in place rather than rebooting
+-      DEBUG_PRINTLN(F("ETH: reconfiguring address"));
+-      applyEthernetConfig();
+-    }
+-
+-    initEthernet();
++    if (oldEthernetType != ethernetType ||
++        oldEthIP != ethernetStaticIP || oldEthGW != ethernetStaticGW ||
++        oldEthSN != ethernetStaticSN) {
++      // PJ R2: boot applies the new PHY/address only AFTER both settings files
++      // have been saved. Never start ETH or reboot inside the POST handler.
++      pjNetworkRebootAfterSave = true;
++    }
+     #endif
+   }
+ 
+@@ -928,6 +929,7 @@
+   lastEditTime = millis();
+   // do not save if factory reset or LED settings (which are saved after LED re-init)
+   configNeedsWrite = subPage != SUBPAGE_LEDS && !(subPage == SUBPAGE_SEC && doReboot);
++  if (pjNetworkRebootAfterSave) doReboot = true; // configNeedsWrite was set first
+   if (subPage == SUBPAGE_UM) doReboot = request->hasArg(F("RBT")); // prevent race condition on dual core system (set reboot here, after configNeedsWrite has been set)
+   #ifndef WLED_DISABLE_ALEXA
+   if (subPage == SUBPAGE_SYNC) alexaInit();
+--- a/wled00/wled.cpp
++++ b/wled00/wled.cpp
+@@ -251,7 +251,14 @@
+     loadLedmap = -1;
+   }
+   yield();
+-  if (configNeedsWrite) serializeConfigToFS();
++  // PJ R2: retry failed writes at a bounded rate, rather than rebooting with
++  // stale configuration or hammering flash every loop iteration.
++  static unsigned long pjLastConfigWriteAttempt = 0;
++  if (configNeedsWrite && (pjLastConfigWriteAttempt == 0 ||
++                           millis() - pjLastConfigWriteAttempt >= 1000)) {
++    pjLastConfigWriteAttempt = millis();
++    serializeConfigToFS();
++  }
+ 
+   yield();
+   handleWs();
+@@ -274,7 +281,7 @@
+   }
+ #endif
+ 
+-  if (doReboot && (!doInitBusses || !configNeedsWrite)) // if busses have to be inited & saved, wait until next iteration
++  if (doReboot && !doInitBusses && !configNeedsWrite) // PJ R2: wait for successful config write
+     reset();
+ 
+ // DEBUG serial logging (every 30s)
+--- a/wled00/wled_server.cpp
++++ b/wled00/wled_server.cpp
+@@ -895,7 +895,8 @@
+       case SUBPAGE_PINREQ : strcpy_P(s, correctPIN ? PSTR("PIN accepted") : PSTR("PIN rejected")); break;
+     }
+ 
+-    if (subPage != SUBPAGE_PINREQ) strcat_P(s, PSTR(" settings saved."));
++    if (subPage == SUBPAGE_WIFI) strcat_P(s, PSTR(" settings queued."));
++    else if (subPage != SUBPAGE_PINREQ) strcat_P(s, PSTR(" settings saved."));
+ 
+     if (subPage == SUBPAGE_PINREQ && correctPIN) {
+       subPage = originalSubPage; // on correct PIN load settings page the user intended
