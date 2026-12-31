@@ -1,4 +1,4 @@
-name: PJ WLED Waveshare ESP32-S3-ETH R3
+name: PJ WLED Waveshare ESP32-S3-ETH R4
 on:
   workflow_dispatch:
   push:
@@ -36,13 +36,13 @@ jobs:
       - name: Collect verified BIN files
         uses: actions/upload-artifact@v4
         with:
-          name: PJ-WLED-Waveshare-S3-ETH-R3-BINs
+          name: PJ-WLED-Waveshare-S3-ETH-R4-BINs
           path: dist/
           if-no-files-found: error
       - name: Collect build log
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: PJ-WLED-Waveshare-S3-ETH-R3-build-log
+          name: PJ-WLED-Waveshare-S3-ETH-R4-build-log
           path: logs/
           if-no-files-found: warn

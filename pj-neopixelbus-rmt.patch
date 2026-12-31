@@ -36,9 +36,9 @@
          config.gpio_num = static_cast<gpio_num_t>(_pin);
 -        config.mem_block_symbols = 192;         // memory block size, 64 * 4 = 256 Bytes
 +#if defined(CONFIG_IDF_TARGET_ESP32S3)
-+        // PJ R3: each S3 TX channel owns a 48-symbol memory block.
-+        // 192 consumes all four TX blocks, allowing only ONE output.
-+        config.mem_block_symbols = 48;
++        // PJ R4: allocate two 48-symbol blocks per TX to increase ISR margin.
++        // 96 + 96 uses all four TX blocks; two RMT outputs maximum.
++        config.mem_block_symbols = 96;
 +#else
 +        config.mem_block_symbols = 192;
 +#endif

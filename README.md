@@ -1,6 +1,6 @@
-# PJ WLED — Waveshare ESP32-S3-ETH R3
+# PJ WLED — Waveshare ESP32-S3-ETH R4
 
-**R3 — R2-Netzwerkfix unverändert; LED-Konfigurationspersistenz und RMT-Multichannel korrigiert. Hardwaretest ausstehend.**
+**R4 — R2-Netzwerkfix und R3-LED-Persistenz unverändert. Zwei RMT-Ausgänge mit verdoppeltem Puffer gegenüber R3; Hardwaretest ausstehend.**
 
 Eigenständige, reproduzierbar auf eine Sourcerevision festgelegte WLED-Konfiguration. Anders als die bisher getesteten 0.15.x-Dual-Interface-Builds wird nicht der separate W5500-Hardware-Socket-Stack verwendet, sondern der native SPI-Ethernet-Treiber von Arduino-ESP32 3.x / ESP-IDF 5 (lwIP). Das Ethernet-Webinterface ist daher grundsätzlich vorgesehen.
 
@@ -24,7 +24,7 @@ Eigenständige, reproduzierbar auf eine Sourcerevision festgelegte WLED-Konfigur
 | OTA | 2 App-Slots à 3 MB |
 | Physischer DMX-Eingang | nicht eingebaut; Art-Net/sACN über Netzwerk vorgesehen |
 
-Gezielter Core-Patch (pj-network-persistence.patch) auf exakt derselben gepinnten R1-Revision: Netzwerkänderungen an Ethernet-Typ/IP und mDNS lösen den Neustart erst nach erfolgreichem Schreiben der beiden JSON-Einstellungsdateien aus. Fehler beim Schreiben verhindern den Neustart und werden im Sekundentakt erneut versucht. WiFi-POST bestätigt nur die Annahme der Änderungen. Ethernet wird beim neuen Boot mit den gespeicherten Werten initialisiert. Ein benutzerdefinierter mDNS-Name wird nicht überschrieben; kein Factory Reset, keine erzwungene Formatierung oder Partitionsmigration in der R3-Änderung. Kein ArduinoOTA-Zwang, kein UDP-Debug-Broadcast. Die manuelle OTA-Funktion des WLED-Webinterfaces bleibt vorgesehen. Das normale WLED-16-MB-Profil einschließlich seiner Usermods bleibt bis auf den nicht benötigten physischen DMX-Eingang erhalten.
+Gezielter Core-Patch (pj-network-persistence.patch) auf exakt derselben gepinnten R1-Revision: Netzwerkänderungen an Ethernet-Typ/IP und mDNS lösen den Neustart erst nach erfolgreichem Schreiben der beiden JSON-Einstellungsdateien aus. Fehler beim Schreiben verhindern den Neustart und werden im Sekundentakt erneut versucht. WiFi-POST bestätigt nur die Annahme der Änderungen. Ethernet wird beim neuen Boot mit den gespeicherten Werten initialisiert. Ein benutzerdefinierter mDNS-Name wird nicht überschrieben; kein Factory Reset, keine erzwungene Formatierung oder Partitionsmigration in der R4-Änderung. Kein ArduinoOTA-Zwang, kein UDP-Debug-Broadcast. Die manuelle OTA-Funktion des WLED-Webinterfaces bleibt vorgesehen. Das normale WLED-16-MB-Profil einschließlich seiner Usermods bleibt bis auf den nicht benötigten physischen DMX-Eingang erhalten.
 
 **Wichtig:** Der aktuelle Fork unterstützt im Standard-Framework **kein automatisches 169.254.x.x-Link-Local-Fallback**. Für ein Lichtnetz ohne DHCP muss im Webinterface eine freie statische Ethernet-IP plus passende Subnetzmaske gesetzt werden. Keine automatische IP-Adresse eines fremden Netzes erraten.
 
@@ -49,7 +49,7 @@ Git, Python 3.12 und Node.js >=20 müssen vorhanden sein.
 
 ## GitHub Actions (Alternative ohne lokalen Compiler)
 
-Bei einem eigenen, leeren Repository diese Paketdateien einschließlich des versteckten Ordners .github hochladen bzw. committen. Der mitgelieferte Workflow baut unter Ubuntu 24.04 bei einem Push der Build-Dateien oder manuell über Actions → PJ WLED Waveshare ESP32-S3-ETH R3 → Run workflow.
+Bei einem eigenen, leeren Repository diese Paketdateien einschließlich des versteckten Ordners .github hochladen bzw. committen. Der mitgelieferte Workflow baut unter Ubuntu 24.04 bei einem Push der Build-Dateien oder manuell über Actions → PJ WLED Waveshare ESP32-S3-ETH R4 → Run workflow.
 
 Der Workflow benötigt keine zusätzlichen Secrets und hat nur lesenden Repository-Zugriff. Nach Erfolg unter dem Workflow-Lauf die BIN-Artefakte herunterladen. GitHub Actions muss für dieses Repository aktiviert sein; die üblichen GitHub Actions Minutenlimits gelten.
 
@@ -57,8 +57,8 @@ Der Workflow benötigt keine zusätzlichen Secrets und hat nur lesenden Reposito
 
 Im Ordner dist bzw. im GitHub-Actions-Artefakt liegen:
 
-- PJ-WLED-Waveshare-S3-ETH-R3_FULL.bin — zusammengeführtes USB-Flashabbild, Adresse 0x0.
-- PJ-WLED-Waveshare-S3-ETH-R3_OTA.bin — Anwendungsimage für das manuelle WLED-OTA-Update.
+- PJ-WLED-Waveshare-S3-ETH-R4_FULL.bin — zusammengeführtes USB-Flashabbild, Adresse 0x0.
+- PJ-WLED-Waveshare-S3-ETH-R4_OTA.bin — Anwendungsimage für das manuelle WLED-OTA-Update.
 - SHA256SUMS.txt — Prüfsummen.
 - BUILD-METADATA.json — Source-ID, GPIO-Profil, Partitionslayout, Größen und Hashes.
 
@@ -90,21 +90,21 @@ Offline-Prüfung des Wrappers: python build.py --self-test.
 
 Die Offline-Selbsttests erzeugen keine Firmware. Ein erfolgreicher CI-Build bestätigt Kompilierbarkeit, nicht den physischen Netzwerk- oder Persistenztest.
 
-## R3 - Hardware-Abnahme
+## R4 - Hardware-Abnahme
 
 1. Sicherung von Konfiguration und Presets anlegen. OTA nur bei kompatibler bestehender Partitionstabelle und USB-Recoveryweg.
-2. Nach R3-OTA mit der aktuellen IP öffnen. Den bestehenden mDNS-Wert notieren.
+2. Nach R4-OTA mit der aktuellen IP öffnen. Den bestehenden mDNS-Wert notieren.
 3. Ethernet Type 16 auswählen, statische IP/Gateway/Subnetz nur falls benötigt ändern; Save & Connect.
 4. Warten, erneut per IP öffnen und prüfen, ob alle Werte einschließlich mDNS erhalten sind.
 5. Strom kurz trennen, wieder starten; erneut kontrollieren. Danach LAN und WLAN separat testen.
 6. Bei Fehlern /json/info (fs, err) prüfen und den vorhandenen Flash-Aufbau per USB lesend verifizieren. Kein ungeprüftes Löschen.
 
-## R3 - LED-Abnahme GPIO 2 und 17
+## R4 - LED-Abnahme GPIO 2 und 17
 
 - Beide GPIOs sind eigenständige Ausgänge, nicht Daten-/Clock-Paar. Keine fest verdrahtete GPIO-Vorgabe; vorhandene Einstellungen bleiben erhalten.
 - Der R2-Netzwerkpatch wird byteidentisch weiterverwendet.
 - Die LED-Einstellungen werden als vollständiger Satz Bus-Konfigurationen übergeben; ein atomarer Status trennt Empfangen, Anwenden und Speichern, und blockiert konkurrierende Web-Speicheranforderungen.
-- NeoPixelBus Core3 (76afe832f74b0738a3fa1bba0caf389ade9e7693): S3-RMT-Block von 192 auf 48 Symbole je TX-Kanal korrigiert. Damit sind vier 48-Symbol-Blöcke statt eines 192-Symbol-Kanals verfügbar; hardwareabhängige Ressourcen und Last müssen weiterhin getestet werden. Fehlgeschlagene Initialisierungen werden protokolliert, ohne andere Ausgänge zu blockieren; Encoder wird beim Entfernen freigegeben.
-- R3 erzeugt keine neue fixe Start-Konfiguration. Config -> LED Preferences: zwei Ausgänge, gewünschte Typen/Längen, GPIO 2 und GPIO 17, vorzugsweise RMT für den ersten Test; Save zeigt "LED settings queued".
-- Nach 10 s prüfen, dann jeden Ausgang separat per Segment/LED-Bereich testen, anschließend Neustart und erneuter Test. Bei langen Strips zusätzlich Laufzeit-/Signalqualitätsprüfung, da die kleinere RMT-Puffergröße mehr Interrupts erfordert.
+- NeoPixelBus Core3 (76afe832f74b0738a3fa1bba0caf389ade9e7693): R3 hat 48 Symbole je TX allokiert; R4 erhöht auf 96 (zwei 48-Symbol-Blöcke pro Ausgang, maximal zwei RMT-Ausgänge). Damit verdoppelt sich die nominale Puffer-Refill-Zeit von 30 auf 60 µs bei WS281x 800 kHz. Das Flackern an GPIO 17 in R3 auch bei statischer Farbe ist ein Hinweis auf mögliche Interrupt-Latenz, kein bestätigter Signalbefund. R4 testet isoliert diese Hypothese. Fehlgeschlagene Initialisierungen werden protokolliert, ohne andere Ausgänge zu blockieren; Encoder wird beim Entfernen freigegeben.
+- R4 erzeugt keine neue fixe Start-Konfiguration. Config -> LED Preferences: zwei Ausgänge, gewünschte Typen/Längen, GPIO 2 und GPIO 17, vorzugsweise RMT für den ersten Test; Save zeigt "LED settings queued".
+- Nach 10 s prüfen, dann jeden Ausgang separat per Segment/LED-Bereich testen, anschließend Neustart und erneuter Test. Test mit 140 + 130 LEDs, statischer Farbe, Effekten, Ethernet/DDP/Art-Net und Neustart; zusätzlich Laufzeit-/Signalqualitätsprüfung. Falls das Flackern bestehen bleibt: einzelne Ausgänge getrennt testen, dann bei ausgeschaltetem Controller Datenleitungen/Strips tauschen, Signalpegel/Masse kontrollieren und ggf. RMT-DMA bzw. alternativen Treiber separat untersuchen.
 - Hardware-Voraussetzungen: keine andere Peripherie auf GPIO 2/17, gemeinsame Masse und geeignete Versorgung/Signalpegel der Pixelstrips. Die R2-WLAN-/LAN-Einstellungen werden nicht zurückgesetzt.
