@@ -1,0 +1,88 @@
+--- a/src/internal/methods/ESP/ESP32/NeoEsp32RmtXMethod.h
++++ b/src/internal/methods/ESP/ESP32/NeoEsp32RmtXMethod.h
+@@ -78,9 +78,16 @@
+         // wait until the last send finishes before destructing everything
+         // arbitrary time out of 10 seconds
+ 
+-        ESP_ERROR_CHECK_WITHOUT_ABORT(rmt_tx_wait_all_done(_channel, 10000 / portTICK_PERIOD_MS));
+-        ESP_ERROR_CHECK(rmt_disable(_channel)); 
+-        ESP_ERROR_CHECK(rmt_del_channel(_channel));
++        if (_channel) {
++            ESP_ERROR_CHECK_WITHOUT_ABORT(rmt_tx_wait_all_done(_channel, 10000 / portTICK_PERIOD_MS));
++            ESP_ERROR_CHECK_WITHOUT_ABORT(rmt_disable(_channel));
++            ESP_ERROR_CHECK_WITHOUT_ABORT(rmt_del_channel(_channel));
++            _channel = nullptr;
++        }
++        if (_led_encoder) {
++            ESP_ERROR_CHECK_WITHOUT_ABORT(rmt_del_encoder(_led_encoder));
++            _led_encoder = nullptr;
++        }
+ 
+         gpio_matrix_out(_pin, 0x100, false, false);
+         pinMode(_pin, INPUT);
+@@ -92,7 +99,8 @@
+ 
+     bool IsReadyToUpdate() const
+     {
+-        return (ESP_OK == rmt_tx_wait_all_done(_channel, 0));
++        // An unavailable channel must not block other healthy LED outputs.
++        return !_channel || (ESP_OK == rmt_tx_wait_all_done(_channel, 0));
+     }
+ 
+     void Initialize()
+@@ -101,22 +109,40 @@
+         rmt_tx_channel_config_t config = {};
+         config.clk_src = RMT_CLK_SRC_DEFAULT;
+         config.gpio_num = static_cast<gpio_num_t>(_pin);
+-        config.mem_block_symbols = 192;         // memory block size, 64 * 4 = 256 Bytes
++#if defined(CONFIG_IDF_TARGET_ESP32S3)
++        // PJ R3: each S3 TX channel owns a 48-symbol memory block.
++        // 192 consumes all four TX blocks, allowing only ONE output.
++        config.mem_block_symbols = 48;
++#else
++        config.mem_block_symbols = 192;
++#endif
+         config.resolution_hz = T_SPEED::RmtTicksPerSecond; // 1 MHz tick resolution, i.e., 1 tick = 1 µs
+         config.trans_queue_depth = 4;           // set the number of transactions that can pend in the background
+         config.flags.invert_out = T_INVERTED::Inverted;  // do not invert output signal
+         config.flags.with_dma = false;          // do not need DMA backend
+ 
+-        ret += rmt_new_tx_channel(&config, &_channel);
++        ret = rmt_new_tx_channel(&config, &_channel);
++        if (ret != ESP_OK) {
++            _channel = nullptr;
++            ESP_LOGE(TAG, "RMT allocation failed for GPIO %u: %s", _pin, esp_err_to_name(ret));
++            return;
++        }
+         led_strip_encoder_config_t encoder_config = {};
+         encoder_config.resolution = T_SPEED::RmtTicksPerSecond;
+ 
+         _tx_config.loop_count = 0; //no loop
+ 
+-        ret += rmt_new_led_strip_encoder(&encoder_config, &_led_encoder, T_SPEED::RmtBit0, T_SPEED::RmtBit1);
+-
+-        // ESP_LOGI(TAG, "Enable RMT TX channel");
+-        ret += rmt_enable(_channel);
++        ret = rmt_new_led_strip_encoder(&encoder_config, &_led_encoder, T_SPEED::RmtBit0, T_SPEED::RmtBit1);
++        if (ret == ESP_OK) ret = rmt_enable(_channel);
++        if (ret != ESP_OK) {
++            ESP_LOGE(TAG, "RMT initialization failed for GPIO %u: %s", _pin, esp_err_to_name(ret));
++            ESP_ERROR_CHECK_WITHOUT_ABORT(rmt_del_channel(_channel));
++            _channel = nullptr;
++            if (_led_encoder) {
++                ESP_ERROR_CHECK_WITHOUT_ABORT(rmt_del_encoder(_led_encoder));
++                _led_encoder = nullptr;
++            }
++        }
+         // if (ret) {
+         //     AddLog(2,"RMT: initialized with error code: %u on pin: %u",ret, _pin);
+         // }
+@@ -124,7 +150,7 @@
+ 
+     void Update(bool maintainBufferConsistency)
+     {
+-        // AddLog(2,"..");
++        if (!_channel || !_led_encoder) return;
+         // wait for not actively sending data
+         // this will time out at 10 seconds, an arbitrarily long period of time
+         // and do nothing if this happens

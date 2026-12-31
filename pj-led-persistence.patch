@@ -1,0 +1,237 @@
+--- a/wled00/data/settings_leds.htm
++++ b/wled00/data/settings_leds.htm
+@@ -164,6 +164,15 @@
+ 				if (!d.Sf.ABL.checked || d.Sf.PPL.checked) d.Sf.MA.value = 0; // submit 0 as ABL (PPL will handle it)
+ 				if (d.Sf.checkValidity()) {
+ 					d.Sf.querySelectorAll("#mLC select[name^=LT]").forEach((s)=>{s.disabled=false;}); // just in case
++					const payload = new FormData(d.Sf);
++					for (const ledType of d.Sf.querySelectorAll("#mLC select[name^=LT]")) {
++						const n = ledType.name.substring(2,3);
++						const field = d.Sf["L0"+n];
++						if (!field || payload.get(field.name) !== field.value || !payload.has("LC"+n)) {
++							alert("Output "+(toNum(n)+1)+": GPIO or length missing from form. Reload and retry.");
++							return false;
++						}
++					}
+ 					d.Sf.submit(); //https://stackoverflow.com/q/37323914
+ 				}
+ 			}
+--- a/wled00/set.cpp
++++ b/wled00/set.cpp
+@@ -22,6 +22,7 @@
+   if (subPage < 1 || subPage > 10 || !correctPIN) return;
+ 
+   bool pjNetworkRebootAfterSave = false;
++  bool pjLedApplyAfterSettings = false;
+ 
+   //WIFI SETTINGS
+   if (subPage == SUBPAGE_WIFI)
+@@ -225,7 +226,7 @@
+ 
+     unsigned colorOrder, type, skip, awmode, channelSwap, maPerLed, driverType;
+     unsigned length, start, maMax;
+-    uint8_t pins[OUTPUT_MAX_PINS] = {255, 255, 255, 255, 255};
++    std::vector<BusConfig> requestedBusConfigs;
+     String text;
+ 
+     // this will set global ABL max current used when per-port ABL is not used
+@@ -241,7 +242,6 @@
+     Bus::setGlobalAWMode(request->arg(F("AW")).toInt());
+     strip.setTargetFps(request->arg(F("FR")).toInt());
+ 
+-    bool busesChanged = false;
+     for (int s = 0; s < 36; s++) { // theoretical limit is 36 : "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+       int offset = s < 10 ? '0' : 'A' - 10;
+       char lp[4] = "L0"; lp[2] = offset+s; lp[3] = 0; //ascii 0-9 //strip data pin
+@@ -263,6 +263,7 @@
+         DEBUG_PRINTF_P(PSTR("# of buses: %d\n"), s);
+         break;
+       }
++      uint8_t pins[OUTPUT_MAX_PINS] = {255, 255, 255, 255, 255};
+       for (int i = 0; i < 5; i++) {
+         lp[1] = '0'+i;
+         if (!request->hasArg(lp)) break;
+@@ -313,10 +314,9 @@
+       text = request->arg(hs).substring(0,31);
+       // actual finalization is done in WLED::loop() (removing old busses and adding new)
+       // this may happen even before this loop is finished so we do "doInitBusses" after the loop
+-      busConfigs.emplace_back(type, pins, start, length, colorOrder | (channelSwap<<4), request->hasArg(cv), skip, awmode, freq, maPerLed, maMax, driverType, text);
+-      busesChanged = true;
+-    }
+-    //doInitBusses = busesChanged; // we will do that below to ensure all input data is processed
++      requestedBusConfigs.emplace_back(type, pins, start, length, colorOrder | (channelSwap<<4), request->hasArg(cv), skip, awmode, freq, maPerLed, maMax, driverType, text);
++    }
++    // PJ R3: keep the complete request local until all LED settings are parsed.
+ 
+     // we will not bother with pre-allocating ColorOrderMappings vector
+     BusManager::getColorOrderMap().reset();
+@@ -450,7 +450,10 @@
+     t = request->arg(F("BF")).toInt();
+     if (t > 0) briMultiplier = t;
+ 
+-    doInitBusses = busesChanged;
++    if (!requestedBusConfigs.empty()) {
++      busConfigs.swap(requestedBusConfigs);
++      pjLedApplyAfterSettings = true;
++    }
+   }
+ 
+   //UI
+@@ -928,12 +931,19 @@
+ 
+   lastEditTime = millis();
+   // do not save if factory reset or LED settings (which are saved after LED re-init)
+-  configNeedsWrite = subPage != SUBPAGE_LEDS && !(subPage == SUBPAGE_SEC && doReboot);
++  // LED writes are owned by loop() after bus finalization. Never clear a
++  // pending save here: the loop may already have completed a previous job.
++  if (subPage != SUBPAGE_LEDS)
++    configNeedsWrite = !(subPage == SUBPAGE_SEC && doReboot);
+   if (pjNetworkRebootAfterSave) doReboot = true; // configNeedsWrite was set first
+   if (subPage == SUBPAGE_UM) doReboot = request->hasArg(F("RBT")); // prevent race condition on dual core system (set reboot here, after configNeedsWrite has been set)
+   #ifndef WLED_DISABLE_ALEXA
+   if (subPage == SUBPAGE_SYNC) alexaInit();
+   #endif
++  if (pjLedApplyAfterSettings) {
++    // All form fields and the entire staged vector are now complete.
++    pjLedSavePhase.store(PJ_LED_READY);
++  }
+ }
+ 
+ 
+--- a/wled00/wled.cpp
++++ b/wled00/wled.cpp
+@@ -236,7 +236,15 @@
+ 
+   //LED settings have been saved, re-init busses
+   //This code block causes severe FPS drop on ESP32 with the original "if (busConfigs[0] != nullptr)" conditional. Investigate!
+-  if (doInitBusses) {
++  // PJ R3: claim the complete web request atomically. Also exclude a
++  // competing legacy reinit while a web request is receiving/saving.
++  uint8_t pjExpectedLedPhase = PJ_LED_READY;
++  bool pjApplyLedBusses = pjLedSavePhase.compare_exchange_strong(pjExpectedLedPhase, PJ_LED_APPLYING);
++  if (!pjApplyLedBusses && doInitBusses) {
++    pjExpectedLedPhase = PJ_LED_IDLE;
++    pjApplyLedBusses = pjLedSavePhase.compare_exchange_strong(pjExpectedLedPhase, PJ_LED_APPLYING);
++  }
++  if (pjApplyLedBusses) {
+     doInitBusses = false;
+     DEBUG_PRINTLN(F("Re-init busses."));
+     bool aligned = strip.checkSegmentAlignment(); //see if old segments match old bus(ses)
+@@ -254,11 +262,14 @@
+   // PJ R2: retry failed writes at a bounded rate, rather than rebooting with
+   // stale configuration or hammering flash every loop iteration.
+   static unsigned long pjLastConfigWriteAttempt = 0;
+-  if (configNeedsWrite && (pjLastConfigWriteAttempt == 0 ||
+-                           millis() - pjLastConfigWriteAttempt >= 1000)) {
++  const uint8_t pjLedPhase = pjLedSavePhase.load();
++  if (configNeedsWrite && pjLedPhase != PJ_LED_RECEIVING && pjLedPhase != PJ_LED_READY &&
++      (pjLastConfigWriteAttempt == 0 || millis() - pjLastConfigWriteAttempt >= 1000)) {
+     pjLastConfigWriteAttempt = millis();
+     serializeConfigToFS();
+   }
++  if (pjLedPhase == PJ_LED_APPLYING && !configNeedsWrite)
++    pjLedSavePhase.store(PJ_LED_IDLE);
+ 
+   yield();
+   handleWs();
+@@ -281,7 +292,7 @@
+   }
+ #endif
+ 
+-  if (doReboot && !doInitBusses && !configNeedsWrite) // PJ R2: wait for successful config write
++  if (doReboot && !doInitBusses && !configNeedsWrite && pjLedSavePhase.load() == PJ_LED_IDLE) // PJ R2/R3: wait for successful config write
+     reset();
+ 
+ // DEBUG serial logging (every 30s)
+--- a/wled00/wled.h
++++ b/wled00/wled.h
+@@ -72,6 +72,7 @@
+ 
+ #include <cstddef>
+ #include <vector>
++#include <atomic>
+ 
+ // Library inclusions.
+ #include <Arduino.h>
+@@ -834,6 +835,9 @@
+ WLED_GLOBAL WS2812FX   strip         _INIT(WS2812FX());
+ WLED_GLOBAL std::vector<BusConfig> busConfigs;    //temporary, to remember values from network callback until after
+ WLED_GLOBAL bool       doInitBusses  _INIT(false);
++// PJ R3: explicit cross-core ownership of LED configuration.
++enum PjLedSavePhase : uint8_t { PJ_LED_IDLE, PJ_LED_RECEIVING, PJ_LED_READY, PJ_LED_APPLYING };
++WLED_GLOBAL std::atomic<uint8_t> pjLedSavePhase _INIT(PJ_LED_IDLE);
+ WLED_GLOBAL int8_t     loadLedmap    _INIT(-1);
+ WLED_GLOBAL uint8_t    currentLedmap _INIT(0);
+ #ifndef ESP8266
+--- a/wled00/wled_server.cpp
++++ b/wled00/wled_server.cpp
+@@ -489,6 +489,11 @@
+         serveJsonError(request, 401, ERR_DENIED);
+         return;
+       }
++      if (pjLedSavePhase.load() != PJ_LED_IDLE) {
++        releaseJSONBufferLock();
++        serveJsonError(request, 409, ERR_JSON);
++        return;
++      }
+       verboseResponse = deserializeConfig(root); //use verboseResponse to determine whether cfg change should be saved immediately
+     }
+     releaseJSONBufferLock();
+@@ -873,7 +878,39 @@
+       serveMessage(request, 401, FPSTR(s_accessdenied), FPSTR(s_redirecting), 123);
+       return;
+     }
++    if (subPage == SUBPAGE_LEDS) {
++      // Verify all submitted bus rows before touching the current configuration.
++      bool hasBus = false, missing = false, gap = false;
++      for (int i = 0; i < 36; ++i) {
++        const char n = i < 10 ? ('0' + i) : ('A' + i - 10);
++        char p[4] = {'L','0',n,0}, c[4] = {'L','C',n,0}, t[4] = {'L','T',n,0};
++        const bool any = request->hasArg(p) || request->hasArg(c) || request->hasArg(t);
++        if (!any) { gap = true; continue; }
++        if (gap || !request->hasArg(p) || !request->hasArg(c) || !request->hasArg(t) ||
++            request->arg(p).length() == 0 || request->arg(c).toInt() <= 0) { missing = true; break; }
++        hasBus = true;
++      }
++      if (!hasBus || missing || !correctPIN) {
++        serveMessage(request, 400, F("LED settings incomplete"), F("Check each GPIO, type and length."), 254);
++        return;
++      }
++      uint8_t expected = PJ_LED_IDLE;
++      if (doInitBusses || !pjLedSavePhase.compare_exchange_strong(expected, PJ_LED_RECEIVING)) {
++        serveMessage(request, 409, F("LED settings busy"), F("Wait for previous save and reload."), 254);
++        return;
++      }
++    } else if (pjLedSavePhase.load() != PJ_LED_IDLE && subPage != SUBPAGE_PINREQ) {
++      serveMessage(request, 409, F("LED settings busy"), F("Wait for previous save and reload."), 254);
++      return;
++    }
+     if (subPage != SUBPAGE_WIFI || !(wifiLock && otaLock)) handleSettingsSet(request, subPage);
++    if (subPage == SUBPAGE_LEDS) {
++      uint8_t expected = PJ_LED_RECEIVING;
++      if (pjLedSavePhase.compare_exchange_strong(expected, PJ_LED_IDLE)) {
++        serveMessage(request, 400, F("LED settings not queued"), F("Check the output configuration."), 254);
++        return;
++      }
++    }
+ 
+     char s[32];
+     char s2[45] = "";
+@@ -895,7 +932,7 @@
+       case SUBPAGE_PINREQ : strcpy_P(s, correctPIN ? PSTR("PIN accepted") : PSTR("PIN rejected")); break;
+     }
+ 
+-    if (subPage == SUBPAGE_WIFI) strcat_P(s, PSTR(" settings queued."));
++    if (subPage == SUBPAGE_WIFI || subPage == SUBPAGE_LEDS) strcat_P(s, PSTR(" settings queued."));
+     else if (subPage != SUBPAGE_PINREQ) strcat_P(s, PSTR(" settings saved."));
+ 
+     if (subPage == SUBPAGE_PINREQ && correctPIN) {
+@@ -903,7 +940,7 @@
+     } else {
+       if (!s2[0]) strcpy_P(s2, s_redirecting);
+ 
+-      bool redirectAfter9s = (subPage == SUBPAGE_WIFI || ((subPage == SUBPAGE_SEC || subPage == SUBPAGE_UM) && doReboot));
++      bool redirectAfter9s = (subPage == SUBPAGE_WIFI || subPage == SUBPAGE_LEDS || ((subPage == SUBPAGE_SEC || subPage == SUBPAGE_UM) && doReboot));
+       serveMessage(request, (!pinRequired ? 200 : 401), s, s2, redirectAfter9s ? 129 : (!pinRequired ? 1 : 3));
+       return;
+     }

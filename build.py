@@ -10,22 +10,29 @@ import os
 from pathlib import Path
 import shutil
 import struct
+import tempfile
 import subprocess
 import sys
 import venv
 
 ROOT = Path(__file__).resolve().parent
-WORK = ROOT / ".build-r2"
+WORK = ROOT / ".build-r3"
 SOURCE = WORK / "wled-source"
 CORE = WORK / "platformio-core"
 VENV = WORK / "venv"
 LOGS = ROOT / "logs"
 OVERLAY = ROOT / "platformio_override.ini"
 PATCH = ROOT / "pj-network-persistence.patch"
+LED_PATCH = ROOT / "pj-led-persistence.patch"
+RMT_PATCH = ROOT / "pj-neopixelbus-rmt.patch"
+NPB_REL = Path("src/internal/methods/ESP/ESP32/NeoEsp32RmtXMethod.h")
+NPB_COMMIT = "76afe832f74b0738a3fa1bba0caf389ade9e7693"
+NPB_ORIGINAL_SHA = "873f04f31542043993106dddc483e42adbc7d30cb12198645354c46dbf097ee6"
+NPB_PATCHED_SHA = "a8b72f47b141a9fe1845c0c89e859b23fbdabdd6ef5920b146051b1b5f1c6aec"
 URL = "https://github.com/coliniuliano/WLED.git"
 COMMIT = "8afcb4a099356df251f650e0b9dc170b30e101ff"
 TARGET = "pj_waveshare_s3_eth"
-BASE = "PJ-WLED-Waveshare-S3-ETH-R2"
+BASE = "PJ-WLED-Waveshare-S3-ETH-R3"
 PIO_VERSION = "6.1.19"
 ESPTOOL_VERSION = "4.8.1"
 FLASH_BYTES = 16 * 1024 * 1024
@@ -183,6 +190,9 @@ def verify_merged(full: bytes, bootloader: bytes, table: bytes,
 def self_test() -> None:
     validate_overlay()
     assert PATCH.is_file() and "pjNetworkRebootAfterSave" in PATCH.read_text(encoding="utf-8")
+    assert "pjLedSavePhase" in LED_PATCH.read_text(encoding="utf-8")
+    assert "config.mem_block_symbols = 48;" in RMT_PATCH.read_text(encoding="utf-8")
+    assert 4 * 48 == 192  # ESP32-S3: 4 TX hardware memory blocks
     # Synthetic data stays in memory; no fake downloadable firmware is created.
     def fake_image() -> bytes:
         b = bytearray(128)
@@ -247,14 +257,16 @@ def checkout(git: str) -> None:
         fail("Source identity mismatch.")
     if capture([git, "status", "--porcelain", "--untracked-files=no"], cwd=SOURCE):
         # Permit a repeat build only if reversing the exact patch leaves a clean tree.
-        run([git, "apply", "--reverse", "--check", PATCH], cwd=SOURCE)
-        run([git, "apply", "--reverse", PATCH], cwd=SOURCE)
+        for patch in (LED_PATCH, PATCH):
+            run([git, "apply", "--reverse", "--check", patch], cwd=SOURCE)
+            run([git, "apply", "--reverse", patch], cwd=SOURCE)
         if capture([git, "status", "--porcelain", "--untracked-files=no"], cwd=SOURCE):
             fail("Tracked source has unexpected edits; refusing to build.")
 
-    # Apply only the reviewed R2 patch to the pinned checkout.
-    run([git, "apply", "--check", PATCH], cwd=SOURCE)
-    run([git, "apply", PATCH], cwd=SOURCE)
+    # R2 patch stays byte-identical; R3 LED patch is applied on top.
+    for patch in (PATCH, LED_PATCH):
+        run([git, "apply", "--check", patch], cwd=SOURCE)
+        run([git, "apply", patch], cwd=SOURCE)
 
     source_override = SOURCE / "platformio_override.ini"
     if source_override.exists() and source_override.read_bytes() != OVERLAY.read_bytes():
@@ -291,6 +303,33 @@ def locate_boot_app() -> Path:
     return matches[0]
 
 
+def patch_neopixelbus(git: str) -> Path:
+    libdir = SOURCE / ".pio" / "libdeps" / TARGET
+    headers = sorted(libdir.glob("*/" + NPB_REL.as_posix()))
+    if len(headers) != 1:
+        fail(f"Expected exactly one NeoPixelBus Core3 RMT header, found {headers}")
+    header = headers[0]
+    if sha256(header) == NPB_PATCHED_SHA:
+        return header
+    if sha256(header) != NPB_ORIGINAL_SHA:
+        fail("NeoPixelBus RMT source identity mismatch; refuse to patch unknown dependency.")
+    # Apply in a temporary directory outside the surrounding WLED Git worktree
+    # (PlatformIO's copied dependency may not have its own .git directory).
+    with tempfile.TemporaryDirectory(prefix="pj-npb-r3-") as tmp:
+        stage_root = Path(tmp)
+        stage_header = stage_root / NPB_REL
+        stage_header.parent.mkdir(parents=True)
+        shutil.copyfile(header, stage_header)
+        run([git, "apply", "--check", RMT_PATCH], cwd=stage_root)
+        run([git, "apply", RMT_PATCH], cwd=stage_root)
+        if sha256(stage_header) != NPB_PATCHED_SHA:
+            fail("NeoPixelBus patched source SHA mismatch.")
+        shutil.copyfile(stage_header, header)
+    if sha256(header) != NPB_PATCHED_SHA:
+        fail("NeoPixelBus installed patch SHA mismatch.")
+    return header
+
+
 def build() -> None:
     if sys.version_info < (3, 10):
         fail("Python >=3.10 required (Python 3.12 recommended).")
@@ -314,7 +353,11 @@ def build() -> None:
     run([npm, "ci"], cwd=SOURCE, env=env)
     run([npm, "run", "build"], cwd=SOURCE, env=env)
     run([npm, "test"], cwd=SOURCE, env=env)
+    run([*prefix, "pkg", "install", "-e", TARGET], cwd=SOURCE, env=env)
+    npb_header = patch_neopixelbus(git)
     run([*prefix, "run", "-e", TARGET], cwd=SOURCE, env=env)
+    if sha256(npb_header) != NPB_PATCHED_SHA:
+        fail("NeoPixelBus patch did not survive compilation.")
 
     build_dir = SOURCE / ".pio" / "build" / TARGET
     app_path = build_dir / "firmware.bin"
@@ -353,6 +396,9 @@ def build() -> None:
         "platformio": PIO_VERSION, "esptool": ESPTOOL_VERSION,
         "node": node_version, "built_at_utc": dt.datetime.now(dt.timezone.utc).isoformat(),
         "target": TARGET, "overlay_sha256": sha256(OVERLAY), "patch_sha256": sha256(PATCH),
+        "led_patch_sha256": sha256(LED_PATCH), "rmt_patch_sha256": sha256(RMT_PATCH),
+        "neopixelbus_commit": NPB_COMMIT, "neopixelbus_rmt_original_sha256": NPB_ORIGINAL_SHA,
+        "neopixelbus_rmt_patched_sha256": NPB_PATCHED_SHA, "rmt_symbols_per_tx_channel": 48,
         "flash_size": FLASH_BYTES, "psram_size": 8 * 1024 * 1024,
         "ethernet_type": 16, "ethernet_driver": "native Arduino/ESP-IDF W5500",
         "ethernet_pins": {"miso": 12, "mosi": 11, "sclk": 13, "cs": 14, "irq": 10, "reset": 9},
